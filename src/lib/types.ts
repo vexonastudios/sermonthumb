@@ -19,6 +19,8 @@ export interface ThumbnailConfig {
   preacherImageUrl: string; // URL or base64 of extracted frame
   faceDirection: "left" | "right" | "center";
   layoutSide: "left" | "right"; // which side the preacher is on
+  layoutStyle?: "classic" | "cinematic"; // classic = colored gradient; cinematic = dark drama, stacked type
+  tagline?: string;             // subtitle text for cinematic mode
   gradientColors: [string, string]; // [start, end]
   gradientPreset: GradientPreset;
   gradientStyle?: "grungy" | "clean"; // distorted edges or smooth (default: "grungy")
@@ -69,6 +71,19 @@ export interface GeminiAnalysis {
   confidence: number;
   description: string;
   suggestedTitle?: string;
+}
+
+export interface ThumbnailDesignSuggestion {
+  title: string;              // AI-shortened/formatted sermon title for the thumbnail
+  preacherName?: string;      // Preacher name to show on the thumbnail
+  gradientPreset: GradientPreset;
+  gradientColors: [string, string];
+  gradientStyle: "grungy" | "clean";
+  layoutSide: "left" | "right";
+  layoutStyle: "classic" | "cinematic";
+  tagline?: string;           // subtitle/secondary text for cinematic mode
+  fontStyle: FontStyle;
+  reasoning: string;          // Gemini's explanation of its design choices
 }
 
 export interface GenerationResult {

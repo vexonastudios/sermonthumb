@@ -1,21 +1,23 @@
 "use client";
 
 import { useState, useRef, useCallback, useEffect } from "react";
-import { YouTubeVideo, ThumbnailConfig, GradientPreset, GRADIENT_PRESETS, FontStyle, FONT_STYLES } from "@/lib/types";
+import { YouTubeVideo, ThumbnailConfig, GradientPreset, GRADIENT_PRESETS, FontStyle, FONT_STYLES, ThumbnailDesignSuggestion } from "@/lib/types";
 import { loadSettingsFromServer, saveSettings, buildApiHeaders, buildApiHeadersAsync, AppSettings } from "@/lib/settings";
 import CropTool from "./CropTool";
 import LivePreview from "./LivePreview";
+import AiMetadataPanel from "./AiMetadataPanel";
 
 interface Props {
   video: YouTubeVideo;
   logoBase64: string | null;
+  metaOnly?: boolean;
   onClose: () => void;
   onUploaded: (thumbnailBase64?: string) => void;
 }
 
 type Step = "upload" | "crop" | "customize" | "preview" | "done";
 
-export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded }: Props) {
+export default function ThumbnailEditor({ video, logoBase64, metaOnly, onClose, onUploaded }: Props) {
   const [step,               setStep]               = useState<Step>("upload");
   const [rawImageBase64,     setRawImageBase64]      = useState<string | null>(null);
   const [rawMime,            setRawMime]             = useState<"image/jpeg"|"image/png">("image/jpeg");
@@ -41,6 +43,12 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
   const [loadingFrames,      setLoadingFrames]       = useState(false);
   const [customSpeaker,      setCustomSpeaker]        = useState(false);
   const [extraSpeakers,      setExtraSpeakers]        = useState<string[]>([]);
+  // AI Design (layout suggestions)
+  const [aiDesigning,        setAiDesigning]          = useState(false);
+  const [aiSuggestion,       setAiSuggestion]         = useState<ThumbnailDesignSuggestion | null>(null);
+  // AI Image Generation (fully generated thumbnail)
+  const [aiGenerating,       setAiGenerating]         = useState(false);
+  const [aiGeneratedThumb,   setAiGeneratedThumb]     = useState<{ base64: string; mimeType: string } | null>(null);
   // Clothing color match
   const [matchingColor,      setMatchingColor]        = useState(false);
   const [matchedColors,      setMatchedColors]        = useState<{ dark: string; accent: string; label: string } | null>(null);
@@ -54,6 +62,8 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
     preacherImageUrl: "",
     faceDirection:  "right",
     layoutSide:     "left",
+    layoutStyle:    "classic",
+    tagline:        "",
     gradientColors: GRADIENT_PRESETS.slate.colors,
     gradientPreset: "slate",
     gradientStyle:  "grungy",
@@ -65,10 +75,55 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
     loadSettingsFromServer().then(s => {
       setSettings(s);
       settingsRef.current = s;
-      setExtraSpeakers(s.customSpeakerNames || []);
-      // Restore persisted font defaults
-      if (s.defaultFontStyle)    setConfig(c => ({ ...c, fontStyle: s.defaultFontStyle as FontStyle }));
-      if (s.defaultFontSize)     setConfig(c => ({ ...c, fontSizeOverride: s.defaultFontSize as number }));
+      const speakers = s.customSpeakerNames || [];
+      setExtraSpeakers(speakers);
+      
+      // Auto-parse speaker name from the video title.
+      // Handles patterns like:
+      //   "Topic - Speaker Name"                      (name at end)
+      //   "Topic - Speaker Name (Luke 15:11-32)"       (name before parens)
+      let parsedTitle = video.title;
+      let foundSpeaker = "";
+      
+      // Check ALL known speakers: hardcoded presets + custom from settings
+      const PRESETS = ["Jeff Peterson", "James Jennings", "Craig Mussulman"];
+      const allSpeakers = [...new Set([...PRESETS, ...speakers])];
+      // Sort so longer names match first (e.g. "John Smith Jr" before "John Smith")
+      const sortedSpeakers = allSpeakers.sort((a, b) => b.length - a.length);
+      for (const speaker of sortedSpeakers) {
+        if (!speaker) continue;
+        const escaped = speaker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        // Match the speaker name with a separator before it, and optional trailing content like (scripture ref)
+        const regex = new RegExp(`(?:\\s*[-|:]\\s*)${escaped}(?:\\s*$|\\s*(?=\\())`, 'i');
+        if (regex.test(parsedTitle)) {
+          parsedTitle = parsedTitle.replace(regex, ' ').trim();
+          foundSpeaker = speaker;
+          break;
+        }
+      }
+
+      // Generic fallback: detect "- FirstName LastName" at the end of the title
+      // (catches speakers not yet in any list)
+      if (!foundSpeaker) {
+        const genericMatch = parsedTitle.match(/\s*[-]\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})\s*$/);
+        if (genericMatch) {
+          foundSpeaker = genericMatch[1];
+          parsedTitle = parsedTitle.replace(/\s*[-]\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}\s*$/, '').trim();
+        }
+      }
+
+      setConfig(c => {
+        const next = { ...c };
+        // Restore persisted font defaults
+        if (s.defaultFontStyle) next.fontStyle = s.defaultFontStyle as FontStyle;
+        if (s.defaultFontSize) next.fontSizeOverride = s.defaultFontSize as number;
+        // Apply auto-parsed title and speaker
+        if (foundSpeaker) {
+          next.title = parsedTitle;
+          next.preacherName = foundSpeaker;
+        }
+        return next;
+      });
     });
   }, []);
 
@@ -139,6 +194,75 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
     setOriginalCroppedBase64(b64); // save original before any BG processing
     setStep("customize");
   }, []);
+
+  // ── Gemini AI Design (layout suggestions) ────────────────────────────────
+  const handleAiDesign = useCallback(async () => {
+    if (!croppedBase64) return;
+    setAiDesigning(true); setError(null);
+    setStatusMsg("Asking Gemini to design your thumbnail…");
+    try {
+      const mime = bgCutout ? "image/png" : "image/jpeg";
+      const hdrs = await buildApiHeadersAsync();
+      const res  = await fetch("/api/ai-design", {
+        method:  "POST",
+        headers: hdrs,
+        body:    JSON.stringify({
+          title:        video.title,
+          imageBase64:  croppedBase64,
+          mimeType:     mime,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI design failed");
+      const s: ThumbnailDesignSuggestion = data.suggestion;
+      setAiSuggestion(s);
+      setMatchedColors(null);
+      setConfig(c => ({
+        ...c,
+        title:          s.title,
+        tagline:        s.tagline ?? "",
+        preacherName:   s.preacherName ?? c.preacherName,
+        gradientPreset: s.gradientPreset,
+        gradientColors: s.gradientColors,
+        gradientStyle:  s.gradientStyle,
+        layoutSide:     s.layoutSide,
+        layoutStyle:    s.layoutStyle,
+        fontStyle:      s.fontStyle,
+      }));
+      setStatusMsg("AI design applied ✓");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "AI design failed");
+      setStatusMsg("");
+    } finally { setAiDesigning(false); }
+  }, [croppedBase64, bgCutout, video.title, settings]);
+
+  // ── Gemini AI Image Generation ────────────────────────────────────────────
+  const handleAiGenerateThumbnail = useCallback(async () => {
+    if (!croppedBase64) return;
+    setAiGenerating(true); setError(null); setAiGeneratedThumb(null);
+    setStatusMsg("🤖 Gemini is painting your thumbnail… (15-30s)");
+    try {
+      const mime = bgCutout ? "image/png" : "image/jpeg";
+      const hdrs = await buildApiHeadersAsync();
+      const res  = await fetch("/api/ai-thumbnail", {
+        method:  "POST",
+        headers: hdrs,
+        body:    JSON.stringify({
+          title:        config.title || video.title,
+          imageBase64:  croppedBase64,
+          mimeType:     mime,
+          preacherName: config.preacherName || "",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "AI thumbnail generation failed");
+      setAiGeneratedThumb({ base64: data.imageBase64, mimeType: data.mimeType });
+      setStatusMsg("AI thumbnail generated ✓");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "AI thumbnail generation failed");
+      setStatusMsg("");
+    } finally { setAiGenerating(false); }
+  }, [croppedBase64, bgCutout, config.title, config.preacherName, video.title]);
 
   // ── Gemini analysis (optional, in customize step) ──────────────────────
   const runAnalysis = useCallback(async () => {
@@ -379,6 +503,27 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
   const stepOrder: Step[] = ["upload","crop","customize","preview","done"];
   const stepIdx = (s: Step) => stepOrder.indexOf(s);
 
+  // ── Meta-only mode: slim modal with just the AI Metadata panel ────────────
+  if (metaOnly) {
+    return (
+      <div style={{ position:"fixed", inset:0, zIndex:1000, background:"rgba(0,0,0,0.75)", backdropFilter:"blur(8px)", display:"flex", alignItems:"center", justifyContent:"center", padding:"1rem" }}>
+        <div onClick={(e) => e.stopPropagation()} style={{ background:"var(--bg-secondary)", border:"1px solid var(--border)", borderRadius:16, width:"100%", maxWidth:600, maxHeight:"92vh", overflowY:"auto", display:"flex", flexDirection:"column" }}>
+          {/* Header */}
+          <div style={{ padding:"1.25rem 1.5rem", borderBottom:"1px solid var(--border)", display:"flex", alignItems:"flex-start", justifyContent:"space-between", gap:12 }}>
+            <div>
+              <h2 style={{ fontWeight:800, fontSize:"1.1rem" }}>✍️ Edit Metadata</h2>
+              <p style={{ fontSize:"0.8rem", color:"var(--text-secondary)", marginTop:2, maxWidth:500, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{video.title}</p>
+            </div>
+            <button onClick={onClose} style={{ background:"transparent", border:"none", color:"var(--text-muted)", fontSize:22, cursor:"pointer" }}>✕</button>
+          </div>
+          <div style={{ padding:"1.5rem", display:"flex", flexDirection:"column", gap:16 }}>
+            <AiMetadataPanel videoId={video.id} title={config.title} preacherName={config.preacherName} onTitleChange={(t) => setConfig(c => ({ ...c, title: t }))} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ position:"fixed", inset:0, zIndex:1000, background:"rgba(0,0,0,0.75)", backdropFilter:"blur(8px)", display:"flex", alignItems:"center", justifyContent:"center", padding:"1rem" }}>
       <div onClick={(e) => e.stopPropagation()} style={{ background:"var(--bg-secondary)", border:"1px solid var(--border)", borderRadius:16, width:"100%", maxWidth:1100, maxHeight:"92vh", overflowY:"auto", display:"flex", flexDirection:"column" }}>
@@ -560,12 +705,183 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
               )}
 
 
-              {/* Gemini detect button */}
-              <div style={{ display:"flex", alignItems:"center", gap:10 }}>
-                <button id="analyze-btn" onClick={runAnalysis} disabled={analyzing}
-                  style={{ background: analyzing ? "rgba(88,101,242,0.5)" : "var(--bg-card)", border:"1px solid var(--border)", borderRadius:8, padding:"8px 16px", color:"var(--text-primary)", fontSize:"0.84rem", cursor: analyzing ? "not-allowed":"pointer", display:"flex", gap:6, alignItems:"center" }}>
-                  {analyzing ? "Analyzing…" : "🤖 Auto-detect layout (Gemini)"}
+              {/* ── AI Thumbnail Generation panel ── */}
+              <div style={{ background: "linear-gradient(135deg, rgba(16,185,129,0.10), rgba(5,150,105,0.12))", border: "1px solid rgba(16,185,129,0.35)", borderRadius: 12, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
+                <div>
+                  <p style={{ fontWeight: 800, fontSize: "0.9rem", color: "#6ee7b7", margin: 0 }}>🤖 AI Generate Thumbnail</p>
+                  <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: "3px 0 0", lineHeight: 1.4 }}>Gemini creates a complete, fully AI-generated thumbnail image using your photo and sermon title.</p>
+                </div>
+
+                <button
+                  id="ai-generate-thumb-btn"
+                  onClick={handleAiGenerateThumbnail}
+                  disabled={aiGenerating || !croppedBase64}
+                  style={{
+                    padding: "11px 16px",
+                    background: aiGenerating
+                      ? "rgba(16,185,129,0.2)"
+                      : "linear-gradient(135deg,#059669,#10b981)",
+                    border: "none",
+                    borderRadius: 9,
+                    color: "white",
+                    fontWeight: 800,
+                    fontSize: "0.9rem",
+                    cursor: aiGenerating || !croppedBase64 ? "not-allowed" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                    opacity: !croppedBase64 ? 0.5 : 1,
+                  }}>
+                  {aiGenerating
+                    ? <><div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> {statusMsg || "Generating…"}</>
+                    : aiGeneratedThumb ? "🔄 Regenerate AI Thumbnail" : "🤖 Generate AI Thumbnail"}
                 </button>
+
+                {/* Generated thumbnail result */}
+                {aiGeneratedThumb && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    <p style={{ fontSize: "0.72rem", fontWeight: 700, color: "#6ee7b7", margin: 0, textTransform: "uppercase", letterSpacing: "0.04em" }}>✓ AI Thumbnail Ready</p>
+                    <img
+                      src={`data:${aiGeneratedThumb.mimeType};base64,${aiGeneratedThumb.base64}`}
+                      alt="AI Generated Thumbnail"
+                      style={{ width: "100%", borderRadius: 8, border: "2px solid rgba(16,185,129,0.4)", display: "block" }}
+                    />
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <a
+                        href={`data:${aiGeneratedThumb.mimeType};base64,${aiGeneratedThumb.base64}`}
+                        download={`thumbnail-${video.id}.png`}
+                        style={{
+                          flex: 1, padding: "9px", textAlign: "center", background: "rgba(16,185,129,0.15)",
+                          border: "1px solid rgba(16,185,129,0.4)", borderRadius: 8, color: "#6ee7b7",
+                          fontSize: "0.82rem", fontWeight: 700, textDecoration: "none", display: "block",
+                        }}
+                      >
+                        ⬇ Download
+                      </a>
+                      <button
+                        id="use-ai-thumb-btn"
+                        onClick={async () => {
+                          if (!aiGeneratedThumb) return;
+                          setUploading(true); setError(null);
+                          setStatusMsg("Uploading AI thumbnail to YouTube…");
+                          try {
+                            const hdrs = await buildApiHeadersAsync();
+                            const res = await fetch("/api/upload", {
+                              method: "POST",
+                              headers: hdrs,
+                              body: JSON.stringify({
+                                videoId: video.id,
+                                thumbnailBase64: aiGeneratedThumb.base64,
+                                mimeType: aiGeneratedThumb.mimeType,
+                              }),
+                            });
+                            const data = await res.json();
+                            if (!res.ok) throw new Error(data.error || "Upload failed");
+                            setStatusMsg("✓ Uploaded to YouTube!");
+                            onUploaded(aiGeneratedThumb.base64);
+                          } catch (e) {
+                            setError(e instanceof Error ? e.message : "Upload failed");
+                          } finally { setUploading(false); }
+                        }}
+                        disabled={uploading}
+                        style={{
+                          flex: 1, padding: "9px", background: "linear-gradient(135deg,#059669,#10b981)",
+                          border: "none", borderRadius: 8, color: "white", fontSize: "0.82rem",
+                          fontWeight: 700, cursor: uploading ? "not-allowed" : "pointer",
+                        }}
+                      >
+                        {uploading ? "Uploading…" : "📤 Upload to YouTube"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* ── AI Metadata Panel (title, description, tags) ── */}
+              <AiMetadataPanel videoId={video.id} title={config.title} preacherName={config.preacherName} onTitleChange={(t) => setConfig(c => ({ ...c, title: t }))} />
+
+              {/* ── AI Design panel (layout suggestions) ── */}
+              <div style={{ background: "linear-gradient(135deg, rgba(88,101,242,0.10), rgba(139,92,246,0.10))", border: "1px solid rgba(139,92,246,0.35)", borderRadius: 12, padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                  <div>
+                    <p style={{ fontWeight: 800, fontSize: "0.88rem", color: "#c4b5fd", margin: 0 }}>✨ AI Layout Designer</p>
+                    <p style={{ fontSize: "0.75rem", color: "var(--text-muted)", margin: "2px 0 0" }}>Gemini picks colors, layout &amp; title for the classic/cinematic compositor</p>
+                  </div>
+                  {aiSuggestion && (
+                    <button
+                      onClick={() => {
+                        setAiSuggestion(null);
+                        setStatusMsg("");
+                      }}
+                      style={{ background: "transparent", border: "1px solid rgba(255,255,255,0.15)", borderRadius: 7, padding: "4px 10px", color: "var(--text-muted)", fontSize: "0.72rem", cursor: "pointer", whiteSpace: "nowrap" }}>
+                      ↩ Clear AI
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  id="ai-design-btn"
+                  onClick={handleAiDesign}
+                  disabled={aiDesigning || !croppedBase64}
+                  style={{
+                    padding: "10px 16px",
+                    background: aiDesigning
+                      ? "rgba(139,92,246,0.3)"
+                      : "linear-gradient(135deg,#5865f2,#7c3aed)",
+                    border: "none",
+                    borderRadius: 9,
+                    color: "white",
+                    fontWeight: 800,
+                    fontSize: "0.88rem",
+                    cursor: aiDesigning || !croppedBase64 ? "not-allowed" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: 8,
+                    transition: "opacity 0.2s",
+                    opacity: !croppedBase64 ? 0.5 : 1,
+                  }}>
+                  {aiDesigning
+                    ? <><div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> Asking Gemini…</>
+                    : aiSuggestion ? "🔄 Redesign with Gemini" : "✨ Design with Gemini"}
+                </button>
+
+                {/* Reasoning card */}
+                {aiSuggestion && (
+                  <div style={{ background: "rgba(0,0,0,0.25)", borderRadius: 8, padding: "10px 12px", borderLeft: "3px solid #7c3aed" }}>
+                    <p style={{ fontSize: "0.72rem", fontWeight: 700, color: "#a78bfa", margin: "0 0 4px", textTransform: "uppercase", letterSpacing: "0.04em" }}>Gemini says…</p>
+                    <p style={{ fontSize: "0.8rem", color: "var(--text-secondary)", margin: 0, lineHeight: 1.5 }}>{aiSuggestion.reasoning}</p>
+                    <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <span style={{ fontSize: "0.68rem", background: "rgba(139,92,246,0.25)", borderRadius: 5, padding: "2px 7px", color: "#c4b5fd" }}>🎨 {aiSuggestion.gradientPreset}</span>
+                      <span style={{ fontSize: "0.68rem", background: "rgba(139,92,246,0.25)", borderRadius: 5, padding: "2px 7px", color: "#c4b5fd" }}>🔤 {aiSuggestion.fontStyle}</span>
+                      <span style={{ fontSize: "0.68rem", background: "rgba(139,92,246,0.25)", borderRadius: 5, padding: "2px 7px", color: "#c4b5fd" }}>📐 preacher {aiSuggestion.layoutSide}</span>
+                      <span style={{ fontSize: "0.68rem", background: "rgba(139,92,246,0.25)", borderRadius: 5, padding: "2px 7px", color: "#c4b5fd" }}>🖌 {aiSuggestion.gradientStyle}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* ── Classic / Cinematic toggle ── */}
+              <div>
+                <label style={{ fontSize:"0.78rem", fontWeight:700, color:"var(--text-secondary)", display:"block", marginBottom:6, textTransform:"uppercase", letterSpacing:"0.04em" }}>Layout Style</label>
+                <div style={{ display:"flex", gap:8 }}>
+                  {(["classic", "cinematic"] as const).map(style => {
+                    const active = (config.layoutStyle ?? "classic") === style;
+                    return (
+                      <button key={style} id={`layout-style-${style}`}
+                        onClick={() => setConfig(c => ({ ...c, layoutStyle: style }))}
+                        style={{ flex:1, padding:"10px", borderRadius:8, border:`2px solid ${active ? "var(--accent)" : "var(--border)"}`, background: active ? "rgba(88,101,242,0.15)" : "var(--bg-card)", color: active ? "var(--accent)" : "var(--text-secondary)", fontWeight:700, cursor:"pointer", fontSize:"0.83rem" }}>
+                        {style === "classic" ? "🎨 Classic" : "🎥 Cinematic"}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p style={{ fontSize:"0.72rem", color:"var(--text-muted)", marginTop:5 }}>
+                  {(config.layoutStyle ?? "classic") === "cinematic"
+                    ? "Dark vignette + massive stacked title + gold subtitle. Conference style."
+                    : "Bold color gradient on one side. Classic YouTube style."}
+                </p>
               </div>
 
               {/* Layout side */}
@@ -587,6 +903,16 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
                 <textarea value={config.title} onChange={e => setConfig(c => ({ ...c, title: e.target.value }))} rows={3}
                   style={{ width:"100%", background:"var(--bg-card)", border:"1px solid var(--border)", borderRadius:8, padding:"10px 12px", color:"var(--text-primary)", fontSize:"0.9rem", resize:"vertical", outline:"none", fontFamily:"inherit" }} />
               </div>
+
+              {/* Tagline (cinematic only) */}
+              {(config.layoutStyle ?? "classic") === "cinematic" && (
+                <div>
+                  <label style={{ fontSize:"0.78rem", fontWeight:700, color:"rgba(255,215,80,0.9)", display:"block", marginBottom:6, textTransform:"uppercase", letterSpacing:"0.04em" }}>Subtitle / Tagline <span style={{ color:"var(--text-muted)", fontWeight:400, textTransform:"none" }}>(gold text below title)</span></label>
+                  <textarea value={config.tagline ?? ""} onChange={e => setConfig(c => ({ ...c, tagline: e.target.value }))} rows={2}
+                    placeholder="e.g. What Jesus Really Felt on the Cross"
+                    style={{ width:"100%", background:"rgba(255,215,80,0.06)", border:"1px solid rgba(255,215,80,0.3)", borderRadius:8, padding:"10px 12px", color:"var(--text-primary)", fontSize:"0.9rem", resize:"vertical", outline:"none", fontFamily:"inherit" }} />
+                </div>
+              )}
 
               {/* Speaker name */}
               <div>
@@ -669,7 +995,8 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
                 </div>
               </div>
 
-              {/* Gradient */}
+              {/* Gradient (classic mode only) */}
+              {(config.layoutStyle ?? "classic") === "classic" && (
               <div>
                 <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:8 }}>
                   <label style={{ fontSize:"0.78rem", fontWeight:700, color:"var(--text-secondary)", textTransform:"uppercase", letterSpacing:"0.04em" }}>Color Gradient</label>
@@ -741,8 +1068,8 @@ export default function ThumbnailEditor({ video, logoBase64, onClose, onUploaded
                   })}
                 </div>
               </div>
+              )}
 
-              {/* Generate button at bottom of left col */}
               <button id="generate-thumb-btn" onClick={handleGenerate} disabled={generating}
                 style={{ padding:"13px", background: generating ? "rgba(88,101,242,0.5)" : "linear-gradient(135deg,#5865f2,#7c3aed)", border:"none", borderRadius:10, color:"white", fontWeight:800, fontSize:"1rem", cursor: generating ? "not-allowed":"pointer", display:"flex", alignItems:"center", justifyContent:"center", gap:8 }}>
                 {generating ? "Compositing…" : "✨ Generate Thumbnail"}

@@ -78,6 +78,19 @@ function autoFitText(title: string, charWidth: number, sizeOverride?: number): {
   return { lines: wordWrap(title, charsPerLine).slice(0, 4), fs: 36 };
 }
 
+const CINEMATIC_TITLE_SIZES = [88, 78, 68, 60, 52, 44];
+
+function autoFitCinematicTitle(title: string, charWidth: number): { lines: string[]; fs: number } {
+  const TEXT_ZONE_PX = 560;
+  for (const fs of CINEMATIC_TITLE_SIZES) {
+    const charsPerLine = Math.floor(TEXT_ZONE_PX / (fs * charWidth));
+    const lines = wordWrap(title, charsPerLine);
+    if (lines.length <= 3) return { lines, fs };
+  }
+  const charsPerLine = Math.floor(TEXT_ZONE_PX / (44 * charWidth));
+  return { lines: wordWrap(title, charsPerLine).slice(0, 3), fs: 44 };
+}
+
 function fontFamily(style: string): string {
   switch (style) {
     case "oswald":     return "Oswald";
@@ -131,39 +144,73 @@ export default function LivePreview({ config, croppedBase64, bgCutout, blurredBg
         if (drawIdRef.current !== id) return;
       }
 
-      // ── 2. Gradient overlay ─────────────────────────────────────────────
-      const isRight = config.layoutSide === "right";
-      const preset  = GRADIENT_PRESETS[config.gradientPreset];
+      // ── 2. Gradient overlay ────────────────────────────────────
+      const isRight  = config.layoutSide === "right";
+      const isCinematic = config.layoutStyle === "cinematic";
+      const preset   = GRADIENT_PRESETS[config.gradientPreset];
       const [c1, c2] = config.gradientColors ?? preset.colors;
 
-      // Gradient covers the half of the canvas where the text will be
-      const gx1 = isRight ? 0       : CW;
-      const gx2 = isRight ? CW * 0.72 : CW * 0.28;
-      const grad = ctx.createLinearGradient(gx1, 0, gx2, 0);
-
-      if (isRight) {
-        grad.addColorStop(0.00, hexToRgba(c1, 0.97));
-        grad.addColorStop(0.50, hexToRgba(c2, 0.90));
-        grad.addColorStop(0.80, hexToRgba(c2, 0.35));
-        grad.addColorStop(1.00, hexToRgba(c2, 0.00));
+      if (isCinematic) {
+        // Dark vignette — black fading from text side
+        const gx1 = isRight ? 0       : CW;
+        const gx2 = isRight ? CW * 0.68 : CW * 0.32;
+        const grad = ctx.createLinearGradient(gx1, 0, gx2, 0);
+        if (isRight) {
+          grad.addColorStop(0.00, "rgba(0,0,0,0.90)");
+          grad.addColorStop(0.45, "rgba(0,0,0,0.72)");
+          grad.addColorStop(0.68, "rgba(0,0,0,0.22)");
+          grad.addColorStop(1.00, "rgba(0,0,0,0.00)");
+        } else {
+          grad.addColorStop(0.00, "rgba(0,0,0,0.00)");
+          grad.addColorStop(0.32, "rgba(0,0,0,0.22)");
+          grad.addColorStop(0.55, "rgba(0,0,0,0.72)");
+          grad.addColorStop(1.00, "rgba(0,0,0,0.90)");
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, CW, CH);
       } else {
-        grad.addColorStop(0.00, hexToRgba(c2, 0.00));
-        grad.addColorStop(0.20, hexToRgba(c2, 0.35));
-        grad.addColorStop(0.50, hexToRgba(c2, 0.90));
-        grad.addColorStop(1.00, hexToRgba(c1, 0.97));
+        // Classic colored gradient
+        const gx1 = isRight ? 0       : CW;
+        const gx2 = isRight ? CW * 0.72 : CW * 0.28;
+        const grad = ctx.createLinearGradient(gx1, 0, gx2, 0);
+        if (isRight) {
+          grad.addColorStop(0.00, hexToRgba(c1, 0.97));
+          grad.addColorStop(0.50, hexToRgba(c2, 0.90));
+          grad.addColorStop(0.80, hexToRgba(c2, 0.35));
+          grad.addColorStop(1.00, hexToRgba(c2, 0.00));
+        } else {
+          grad.addColorStop(0.00, hexToRgba(c2, 0.00));
+          grad.addColorStop(0.20, hexToRgba(c2, 0.35));
+          grad.addColorStop(0.50, hexToRgba(c2, 0.90));
+          grad.addColorStop(1.00, hexToRgba(c1, 0.97));
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, CW, CH);
+        // Subtle global dark veil
+        ctx.fillStyle = "rgba(0,0,0,0.10)";
+        ctx.fillRect(0, 0, CW, CH);
       }
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, CW, CH);
-
-      // Subtle global dark veil
-      ctx.fillStyle = "rgba(0,0,0,0.10)";
-      ctx.fillRect(0, 0, CW, CH);
 
       // ── 2b. Cutout — transparent PNG stretched to fill full canvas ────────
       // This exactly mirrors the server compositor: sharp resizes the cutout to
       // 1280×720 (fit:fill) then composites it "over" the gradient. Transparent
       // pixels let the gradient show through; opaque pixels (the preacher) win.
       if (croppedBase64 && bgCutout) {
+        // ── Soft glow/fade behind the preacher cutout ───────────────────────
+        // Draw a radial gradient "halo" centered on the preacher's position
+        // so they blend naturally into the background instead of harsh edges.
+        const glowCX = isRight ? CW * 0.72 : CW * 0.28;   // center of preacher side
+        const glowCY = CH * 0.5;
+        const glowR  = Math.max(CW, CH) * 0.45;
+        const glowGrad = ctx.createRadialGradient(glowCX, glowCY, 0, glowCX, glowCY, glowR);
+        // Use a warm dark tone that blends with most backgrounds
+        glowGrad.addColorStop(0.0, "rgba(20, 18, 30, 0.65)");
+        glowGrad.addColorStop(0.35, "rgba(20, 18, 30, 0.40)");
+        glowGrad.addColorStop(0.7, "rgba(20, 18, 30, 0.10)");
+        glowGrad.addColorStop(1.0, "rgba(20, 18, 30, 0.00)");
+        ctx.fillStyle = glowGrad;
+        ctx.fillRect(0, 0, CW, CH);
+
         await new Promise<void>(res => {
           const img = new Image();
           img.onload = () => {
@@ -177,46 +224,106 @@ export default function LivePreview({ config, croppedBase64, bgCutout, blurredBg
         if (drawIdRef.current !== id) return;
       }
 
-      // ── 3. Title text ───────────────────────────────────────────────────
-      const titleX    = isRight ? CW * 0.25 : CW * 0.75;
-      const ff        = fontFamily(fontStyle);
-
-      // Auto-fit using same char-count logic as compositor
+      // ── 3. Text ─────────────────────────────────────────────────────────────
+      const titleX  = isRight ? CW * 0.25 : CW * 0.75;
+      const ff      = fontFamily(fontStyle);
       const fontInfo = FONT_STYLES[fontStyle as keyof typeof FONT_STYLES];
-      const { lines, fs } = autoFitText(config.title, fontInfo.charWidth, config.fontSizeOverride);
 
-      const lh     = fs * 1.22;
-      const startY = CH * 0.40 - (lines.length * lh) / 2;
-
-      ctx.font        = `900 ${fs}px ${ff}`;
-      ctx.fillStyle   = "white";
-      ctx.textAlign   = "center";
-      ctx.shadowColor = "rgba(0,0,0,0.85)";
-      ctx.shadowBlur  = 10;
+      ctx.textAlign    = "center";
+      ctx.shadowColor  = "rgba(0,0,0,0.95)";
+      ctx.shadowBlur   = 12;
       ctx.shadowOffsetX = 2;
       ctx.shadowOffsetY = 4;
 
-      lines.forEach((line, i) => {
-        ctx.fillText(line, titleX, startY + i * lh + fs);
-      });
+      if (isCinematic) {
+        // ── Cinematic: huge title + gold tagline + preacher name at bottom ──
+        const { lines: titleLines, fs: titleFs } = autoFitCinematicTitle(config.title, fontInfo.charWidth);
+        const titleLh     = titleFs * 1.15;
+        const titleBlockH = titleLines.length * titleLh;
 
-      // Speaker name
-      if (config.preacherName) {
-        ctx.font      = `400 30px ${ff}`;
-        ctx.fillStyle = "rgba(255,255,255,0.88)";
-        ctx.shadowBlur = 6;
-        ctx.fillText(
-          config.preacherName,
-          titleX,
-          startY + lines.length * lh + fs + 30
-        );
+        const taglineFs   = 30;
+        const taglineLh   = taglineFs * 1.32;
+        const taglineText = config.tagline?.trim() || "";
+        let taglineLines: string[] = [];
+        if (taglineText) {
+          const charsPerLine = Math.floor(560 / (taglineFs * fontInfo.charWidth));
+          taglineLines = wordWrap(taglineText, charsPerLine).slice(0, 3);
+        }
+        const taglineBlockH = taglineLines.length > 0 ? taglineLines.length * taglineLh : 0;
+        const sepH          = taglineLines.length > 0 ? 26 : 0;
+        const totalH        = titleBlockH + sepH + taglineBlockH;
+        const startY        = CH * 0.40 - totalH / 2;
+
+        // Main title (white, massive)
+        ctx.font      = `900 ${titleFs}px ${ff}`;
+        ctx.fillStyle = "white";
+        titleLines.forEach((line, i) => {
+          ctx.fillText(line, titleX, startY + i * titleLh + titleFs);
+        });
+
+        // Gold separator line
+        if (taglineLines.length > 0) {
+          const lineY = startY + titleBlockH + 10;
+          ctx.save();
+          ctx.shadowBlur = 0; ctx.shadowOffsetX = 0; ctx.shadowOffsetY = 0;
+          ctx.strokeStyle = "rgba(255,215,80,0.65)";
+          ctx.lineWidth   = 2;
+          ctx.beginPath();
+          ctx.moveTo(titleX - 240, lineY);
+          ctx.lineTo(titleX + 240, lineY);
+          ctx.stroke();
+          ctx.restore();
+          ctx.shadowColor = "rgba(0,0,0,0.95)";
+          ctx.shadowBlur  = 10;
+          ctx.shadowOffsetX = 2;
+          ctx.shadowOffsetY = 4;
+        }
+
+        // Tagline (gold)
+        if (taglineLines.length > 0) {
+          const taglineStartY = startY + titleBlockH + sepH;
+          ctx.font      = `600 ${taglineFs}px ${ff}`;
+          ctx.fillStyle = "rgba(255,215,80,0.95)";
+          taglineLines.forEach((line, i) => {
+            ctx.fillText(line, titleX, taglineStartY + i * taglineLh + taglineFs);
+          });
+        }
+
+        // Preacher name at absolute bottom
+        if (config.preacherName) {
+          ctx.font        = `400 22px ${ff}`;
+          ctx.fillStyle   = "rgba(255,255,255,0.75)";
+          ctx.shadowBlur  = 6;
+          ctx.shadowOffsetX = 1;
+          ctx.shadowOffsetY = 2;
+          ctx.fillText(config.preacherName, titleX, CH - 28);
+        }
+      } else {
+        // ── Classic: auto-fit title + preacher name below ──
+        const { lines, fs } = autoFitText(config.title, fontInfo.charWidth, config.fontSizeOverride);
+        const lh     = fs * 1.22;
+        const startY = CH * 0.40 - (lines.length * lh) / 2;
+
+        ctx.font      = `900 ${fs}px ${ff}`;
+        ctx.fillStyle = "white";
+        lines.forEach((line, i) => {
+          ctx.fillText(line, titleX, startY + i * lh + fs);
+        });
+
+        if (config.preacherName) {
+          ctx.font      = `400 30px ${ff}`;
+          ctx.fillStyle = "rgba(255,255,255,0.88)";
+          ctx.shadowBlur = 6;
+          ctx.fillText(config.preacherName, titleX, startY + lines.length * lh + fs + 30);
+        }
       }
 
       // Reset shadow
-      ctx.shadowColor = "transparent";
-      ctx.shadowBlur  = 0;
+      ctx.shadowColor   = "transparent";
+      ctx.shadowBlur    = 0;
       ctx.shadowOffsetX = 0;
       ctx.shadowOffsetY = 0;
+
 
       // ── 4. Logo — white-tinted to match server compositor ─────────────────
       if (logoBase64) {
@@ -260,9 +367,9 @@ export default function LivePreview({ config, croppedBase64, bgCutout, blurredBg
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     croppedBase64, bgCutout, blurredBgBase64, originalCroppedBase64, logoBase64,
-    config.layoutSide, config.gradientPreset, config.gradientColors,
+    config.layoutSide, config.layoutStyle, config.gradientPreset, config.gradientColors,
     config.fontStyle, config.fontSizeOverride,
-    config.title, config.preacherName,
+    config.title, config.tagline, config.preacherName,
   ]);
 
   return (

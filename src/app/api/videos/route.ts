@@ -18,7 +18,7 @@ export async function GET() {
   const clientSecret = cookieStore.get("yt_client_secret")?.value;
   const redirectUri  = cookieStore.get("yt_redirect_uri")?.value;
 
-  if (!accessToken) {
+  if (!accessToken && !refreshToken) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
@@ -28,16 +28,18 @@ export async function GET() {
       refreshToken,
       500, // fetch up to 500 videos
       (tokens) => {
-        if (tokens.access_token) {
-          cookieStore.set("yt_access_token", tokens.access_token, {
-            httpOnly: true, secure: process.env.NODE_ENV === "production", path: "/",
-            maxAge: tokens.expiry_date ? Math.floor((tokens.expiry_date - Date.now()) / 1000) : 3600
-          });
-        }
-        if (tokens.refresh_token) {
-          cookieStore.set("yt_refresh_token", tokens.refresh_token, {
-            httpOnly: true, secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 30
-          });
+        const fs = require("fs");
+        const path = require("path");
+        const SETTINGS_FILE = process.env.SERMONTHUMB_SETTINGS_PATH || path.join(process.cwd(), ".thumbgen-settings.json");
+        try {
+          const raw = fs.readFileSync(SETTINGS_FILE, "utf-8");
+          const existing = JSON.parse(raw);
+          existing.ytAccessToken = tokens.access_token || existing.ytAccessToken;
+          existing.ytRefreshToken = tokens.refresh_token || existing.ytRefreshToken;
+          existing.ytTokenExpiry = tokens.expiry_date ?? existing.ytTokenExpiry;
+          fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2), "utf-8");
+        } catch (e) {
+          console.warn("[videos] Failed to update settings file on token refresh", e);
         }
       },
       { clientId: clientId || "", clientSecret: clientSecret || "", redirectUri: redirectUri || "" }
@@ -126,12 +128,14 @@ export async function GET() {
       { videos: unique, channel: channelInfo },
       { headers: { "Cache-Control": "no-store, max-age=0" } }
     );
-  } catch (err) {
+  } catch (err: any) {
     console.error("Videos fetch error:", err);
+    require("fs").writeFileSync("c:/Projects/apps/youtube-thumbnail-creator/api_error.log", err.toString() + "\n" + (err.stack || ""));
     return NextResponse.json(
       { error: "Failed to fetch videos" },
       { status: 500 }
     );
   }
 }
+
 

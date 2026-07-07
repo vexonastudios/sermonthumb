@@ -31,6 +31,8 @@ export default function DashboardPage() {
   const [manualId, setManualId] = useState("");
   const [manualIdLoading, setManualIdLoading] = useState(false);
   const [manualIdError, setManualIdError] = useState<string | null>(null);
+  // Meta-only editor
+  const [metaVideo, setMetaVideo] = useState<YouTubeVideo | null>(null);
 
   const fetchVideos = useCallback(async () => {
     setLoading(true);
@@ -385,6 +387,7 @@ export default function DashboardPage() {
                   video={video}
                   isCompleted={completedIds.has(video.id)}
                   onGenerate={() => setSelectedVideo(video)}
+                  onMeta={() => setMetaVideo(video)}
                   onToggleComplete={() => toggleComplete(video.id)}
                 />
               ))}
@@ -416,8 +419,19 @@ export default function DashboardPage() {
                   : v
               ));
             }
-            setSelectedVideo(null);
+            // Don't auto-close — let the user finish saving metadata, then close manually
           }}
+        />
+      )}
+
+      {/* Meta-Only Editor Modal */}
+      {metaVideo && (
+        <ThumbnailEditor
+          video={metaVideo}
+          logoBase64={logoBase64}
+          metaOnly
+          onClose={() => setMetaVideo(null)}
+          onUploaded={() => {}}
         />
       )}
 

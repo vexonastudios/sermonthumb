@@ -24,9 +24,9 @@ export async function GET(request: NextRequest) {
   }
 
   // Fall back to env vars
-  clientId     = clientId     || process.env.YOUTUBE_CLIENT_ID     || "";
-  clientSecret = clientSecret || process.env.YOUTUBE_CLIENT_SECRET || "";
-  redirectUri  = redirectUri  || process.env.YOUTUBE_REDIRECT_URI  || "";
+  clientId     = (clientId     || process.env.YOUTUBE_CLIENT_ID     || "").trim();
+  clientSecret = (clientSecret || process.env.YOUTUBE_CLIENT_SECRET || "").trim();
+  redirectUri  = (redirectUri  || process.env.YOUTUBE_REDIRECT_URI  || "").trim();
 
   if (!clientId || !clientSecret) {
     return NextResponse.redirect(
@@ -40,13 +40,13 @@ export async function GET(request: NextRequest) {
 
   const creds = { clientId, clientSecret, redirectUri };
 
-  // Persist creds in short-lived cookies so callback can use them
-  const cookieStore = await cookies();
-  cookieStore.set("yt_client_id",      creds.clientId,     { httpOnly: true, maxAge: 600, path: "/" });
-  cookieStore.set("yt_client_secret",  creds.clientSecret, { httpOnly: true, maxAge: 600, path: "/" });
-  cookieStore.set("yt_redirect_uri",   creds.redirectUri,  { httpOnly: true, maxAge: 600, path: "/" });
-
   const oauth2Client = createOAuth2Client(creds);
   const url = getAuthUrl(oauth2Client);
-  return NextResponse.redirect(url);
+
+  const response = NextResponse.redirect(url);
+  response.cookies.set("yt_client_id",      creds.clientId,     { httpOnly: true, maxAge: 600, path: "/" });
+  response.cookies.set("yt_client_secret",  creds.clientSecret, { httpOnly: true, maxAge: 600, path: "/" });
+  response.cookies.set("yt_redirect_uri",   creds.redirectUri,  { httpOnly: true, maxAge: 600, path: "/" });
+
+  return response;
 }

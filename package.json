@@ -5,7 +5,7 @@
   "private": true,
   "main": "electron/main.js",
   "scripts": {
-    "dev": "next dev --port 3001",
+    "dev": "next dev --port 3001 --webpack",
     "build": "next build",
     "start": "next start --port 3001",
     "lint": "eslint",
@@ -95,6 +95,7 @@
   "author": "Vexona Studios",
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@google/genai": "^2.10.0",
     "@google/generative-ai": "^0.24.1",
     "electron-updater": "^6.8.3",
     "fluent-ffmpeg": "^2.1.3",

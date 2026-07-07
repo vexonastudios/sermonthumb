@@ -1,5 +1,5 @@
 "use client";
-import { useState, Suspense } from "react";
+import { useState, Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { loadSettings, getSettingsStatus } from "@/lib/settings";
 
@@ -9,6 +9,21 @@ function LandingContent() {
   const error = searchParams.get("error");
   const [isConnecting, setIsConnecting] = useState(false);
   const [missingKeys, setMissingKeys] = useState(false);
+  const [checking, setChecking] = useState(true);
+
+  // On mount: attempt to restore persisted tokens. If successful, go straight to dashboard.
+  useEffect(() => {
+    fetch("/api/auth/restore", { method: "POST" })
+      .then(r => r.json())
+      .then(data => {
+        if (data.restored) {
+          router.replace("/dashboard");
+        } else {
+          setChecking(false);
+        }
+      })
+      .catch(() => setChecking(false));
+  }, [router]);
 
   const handleConnect = () => {
     const settings = loadSettings();
@@ -23,6 +38,15 @@ function LandingContent() {
     // Creds are read server-side from the settings file — no secrets in URL
     router.push("/api/auth/login");
   };
+
+  // Show a blank screen while we check for persisted tokens
+  if (checking) {
+    return (
+      <main style={{ minHeight: "100vh", background: "var(--bg-primary)", display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <div className="spinner" style={{ width: 40, height: 40, borderWidth: 4 }} />
+      </main>
+    );
+  }
 
   return (
     <main style={{

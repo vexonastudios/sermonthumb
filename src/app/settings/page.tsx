@@ -150,10 +150,9 @@ export default function SettingsPage() {
 
   const status = getSettingsStatus(settings);
 
-  const redirectUri =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/api/auth/callback`
-      : "http://localhost:3001/api/auth/callback";
+  const [origin, setOrigin] = useState("http://localhost:3001");
+  useEffect(() => setOrigin(window.location.origin), []);
+  const redirectUri = `${origin}/api/auth/callback`;
 
   return (
     <div style={{ minHeight: "100vh", background: "var(--bg-primary)" }}>
@@ -223,10 +222,10 @@ export default function SettingsPage() {
         </Section>
 
         {/* Gemini Section */}
-        <Section title="Gemini Vision API" icon="🤖">
+        <Section title="Gemini API" icon="🤖">
           <Field id="gemini-key" label="API Key" type="password"
             placeholder="AIzaSy..."
-            hint="Used to detect which direction the preacher is facing for smart layout."
+            hint="Powers the AI Thumbnail Designer and smart preacher layout detection."
             value={settings.geminiApiKey} onChange={set("geminiApiKey")}
             status={settings.geminiApiKey ? "ok" : "missing"}
             link={{ href: "https://aistudio.google.com/app/apikey", label: "Get Key" }}

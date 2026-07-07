@@ -13,7 +13,7 @@ export async function POST(request: NextRequest) {
   const redirectUri  = cookieStore.get("yt_redirect_uri")?.value;
   const creds = { clientId: clientId || "", clientSecret: clientSecret || "", redirectUri: redirectUri || "" };
 
-  if (!accessToken) {
+  if (!accessToken && !refreshToken) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   }
 
@@ -37,16 +37,18 @@ export async function POST(request: NextRequest) {
       thumbnailBuffer,
       "image/jpeg",
       (tokens) => {
-        if (tokens.access_token) {
-          cookieStore.set("yt_access_token", tokens.access_token, {
-            httpOnly: true, secure: process.env.NODE_ENV === "production", path: "/",
-            maxAge: tokens.expiry_date ? Math.floor((tokens.expiry_date - Date.now()) / 1000) : 3600
-          });
-        }
-        if (tokens.refresh_token) {
-          cookieStore.set("yt_refresh_token", tokens.refresh_token, {
-            httpOnly: true, secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 30
-          });
+        const fs = require("fs");
+        const path = require("path");
+        const SETTINGS_FILE = process.env.SERMONTHUMB_SETTINGS_PATH || path.join(process.cwd(), ".thumbgen-settings.json");
+        try {
+          const raw = fs.readFileSync(SETTINGS_FILE, "utf-8");
+          const existing = JSON.parse(raw);
+          existing.ytAccessToken = tokens.access_token || existing.ytAccessToken;
+          existing.ytRefreshToken = tokens.refresh_token || existing.ytRefreshToken;
+          existing.ytTokenExpiry = tokens.expiry_date ?? existing.ytTokenExpiry;
+          fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2), "utf-8");
+        } catch (e) {
+          console.warn("[upload] Failed to update settings file on token refresh", e);
         }
       },
       creds

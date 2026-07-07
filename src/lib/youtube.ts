@@ -4,9 +4,9 @@ import { OAuth2Client } from "google-auth-library";
 /** Read creds from request headers (from localStorage) or fall back to env vars */
 export function getYouTubeCreds(headers?: Record<string, string | undefined>) {
   return {
-    clientId:     (headers?.["x-yt-client-id"]      ?? process.env.YOUTUBE_CLIENT_ID)    || "",
-    clientSecret: (headers?.["x-yt-client-secret"]   ?? process.env.YOUTUBE_CLIENT_SECRET) || "",
-    redirectUri:  (headers?.["x-yt-redirect-uri"]    ?? process.env.YOUTUBE_REDIRECT_URI)  || "",
+    clientId:     ((headers?.["x-yt-client-id"]      ?? process.env.YOUTUBE_CLIENT_ID)    || "").trim(),
+    clientSecret: ((headers?.["x-yt-client-secret"]   ?? process.env.YOUTUBE_CLIENT_SECRET) || "").trim(),
+    redirectUri:  ((headers?.["x-yt-redirect-uri"]    ?? process.env.YOUTUBE_REDIRECT_URI)  || "").trim(),
   };
 }
 
@@ -28,7 +28,7 @@ export function getAuthUrl(oauth2Client: OAuth2Client): string {
 }
 
 export function createYouTubeClient(
-  accessToken: string,
+  accessToken: string | undefined,
   refreshToken?: string,
   onTokenRefresh?: (tokens: any) => void,
   creds?: ReturnType<typeof getYouTubeCreds>
@@ -49,7 +49,7 @@ export function createYouTubeClient(
 }
 
 export async function getChannelVideos(
-  accessToken: string,
+  accessToken: string | undefined,
   refreshToken?: string,
   maxResults = 50,
   onTokenRefresh?: (tokens: any) => void,
@@ -145,7 +145,7 @@ export async function getChannelVideos(
 }
 
 export async function uploadThumbnail(
-  accessToken: string,
+  accessToken: string | undefined,
   refreshToken: string | undefined,
   videoId: string,
   thumbnailBuffer: Buffer,
@@ -167,10 +167,8 @@ export async function uploadThumbnail(
 
   const youtube = google.youtube({ version: "v3", auth });
 
-  const { Readable } = await import("stream");
-  const stream = new Readable();
-  stream.push(thumbnailBuffer);
-  stream.push(null);
+  const { Readable } = require("stream");
+  const stream = Readable.from(thumbnailBuffer);
 
   await youtube.thumbnails.set({
     videoId,

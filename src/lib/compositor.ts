@@ -63,6 +63,7 @@ function getFontFaceCSS(style: FontStyle): string {
 // We have W/2 = 640px for the text zone; leave ~40px padding each side → 560px.
 const TEXT_ZONE_PX = 560;
 const FONT_SIZES   = [70, 62, 54, 48, 42, 36];
+const CINEMATIC_TITLE_SIZES = [88, 78, 68, 60, 52, 44];
 
 function wordWrap(title: string, maxChars: number): string[] {
   const words = title.split(" ");
@@ -89,6 +90,16 @@ function autoFitText(title: string, charWidth: number, sizeOverride?: number): {
   }
   const charsPerLine = Math.floor(TEXT_ZONE_PX / (36 * charWidth));
   return { lines: wordWrap(title, charsPerLine).slice(0, 4), fs: 36 };
+}
+
+function autoFitCinematicTitle(title: string, charWidth: number): { lines: string[]; fs: number } {
+  for (const fs of CINEMATIC_TITLE_SIZES) {
+    const charsPerLine = Math.floor(TEXT_ZONE_PX / (fs * charWidth));
+    const lines = wordWrap(title, charsPerLine);
+    if (lines.length <= 3) return { lines, fs };
+  }
+  const charsPerLine = Math.floor(TEXT_ZONE_PX / (44 * charWidth));
+  return { lines: wordWrap(title, charsPerLine).slice(0, 3), fs: 44 };
 }
 
 function escapeXml(s: string) {
@@ -171,6 +182,84 @@ function buildTextSvg(config: ThumbnailConfig): string {
 </svg>`;
 }
 
+// ─── SVG: cinematic dark-vignette gradient ────────────────────────────────────
+function buildCinematicGradientSvg(config: ThumbnailConfig): string {
+  const { textX, textW, g1, g2 } = getGeometry(config);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
+  <defs>
+    <linearGradient id="g" x1="${g1}" y1="0%" x2="${g2}" y2="0%">
+      <stop offset="0%"   stop-color="#000000" stop-opacity="0.90"/>
+      <stop offset="45%"  stop-color="#000000" stop-opacity="0.72"/>
+      <stop offset="68%"  stop-color="#000000" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="${textX - 80}" y="-20" width="${textW + 260}" height="${H + 40}" fill="url(#g)"/>
+</svg>`;
+}
+
+// ─── SVG: cinematic text (large title + gold tagline + name at bottom) ────────
+function buildCinematicTextSvg(config: ThumbnailConfig): string {
+  const fontStyle   = config.fontStyle ?? "impact";
+  const fontInfo    = FONT_STYLES[fontStyle];
+  const fontFaceCSS = getFontFaceCSS(fontStyle);
+  const { titleX }  = getGeometry(config);
+
+  // ── Main title (very large) ──
+  const { lines: titleLines, fs: titleFs } = autoFitCinematicTitle(config.title, fontInfo.charWidth);
+  const titleLh      = titleFs * 1.15;
+  const titleBlockH  = titleLines.length * titleLh;
+
+  // ── Tagline (smaller, gold) ──
+  const taglineFs    = 30;
+  const taglineLh    = taglineFs * 1.32;
+  let taglineLines: string[] = [];
+  if (config.tagline?.trim()) {
+    const charsPerLine = Math.floor(TEXT_ZONE_PX / (taglineFs * fontInfo.charWidth));
+    taglineLines = wordWrap(config.tagline, charsPerLine).slice(0, 3);
+  }
+  const taglineBlockH = taglineLines.length > 0 ? taglineLines.length * taglineLh : 0;
+  const sepH          = taglineLines.length > 0 ? 26 : 0;
+  const totalH        = titleBlockH + sepH + taglineBlockH;
+
+  // Center block at 40% canvas height
+  const startY = H * 0.40 - totalH / 2;
+
+  const titleEls = titleLines.map((line, i) => `
+    <text x="${titleX}" y="${startY + i * titleLh + titleFs}"
+      font-family="${fontInfo.family}" font-size="${titleFs}" font-weight="900"
+      fill="white" text-anchor="middle" filter="url(#ts)">${escapeXml(line)}</text>`).join("");
+
+  // Separator rule
+  const sepEl = taglineLines.length > 0 ? `
+    <rect x="${titleX - 240}" y="${startY + titleBlockH + 10}" width="480" height="2"
+      fill="rgba(255,215,80,0.65)" rx="1"/>` : "";
+
+  const taglineStartY = startY + titleBlockH + sepH;
+  const taglineEls = taglineLines.map((line, i) => `
+    <text x="${titleX}" y="${taglineStartY + i * taglineLh + taglineFs}"
+      font-family="${fontInfo.family}" font-size="${taglineFs}" font-weight="600"
+      fill="rgba(255,215,80,0.95)" text-anchor="middle" filter="url(#ts)">${escapeXml(line)}</text>`).join("");
+
+  const nameEl = config.preacherName ? `
+    <text x="${titleX}" y="${H - 28}"
+      font-family="${fontInfo.family}" font-size="22" font-weight="400"
+      fill="rgba(255,255,255,0.75)" text-anchor="middle">${escapeXml(config.preacherName)}</text>` : "";
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}">
+  <defs>
+    <style>${fontFaceCSS}</style>
+    <filter id="ts">
+      <feDropShadow dx="2" dy="4" stdDeviation="6" flood-color="rgba(0,0,0,0.95)"/>
+    </filter>
+  </defs>
+  ${titleEls}
+  ${sepEl}
+  ${taglineEls}
+  ${nameEl}
+</svg>`;
+}
+
 // ─── SVG: full overlay (gradient + text, original behaviour) ─────────────────
 function buildFullOverlaySvg(config: ThumbnailConfig): string {
   const fontStyle = config.fontStyle ?? "impact";
@@ -247,23 +336,18 @@ export async function generateThumbnail(
 
   if (backgroundBuffer) {
     // ── Layered mode: blurred bg → gradient → cutout → text → logo ──────────
-    // backgroundBuffer here is the BLURRED original crop (not the raw original).
-    // Transparent areas of the cutout show the blurred bokeh + gradient beneath.
-
-    // 1. Blurred background (resize to canvas — already blurred by the blur-bg API)
     const bg = await sharp(backgroundBuffer)
       .resize(W, H, { fit: "fill" })
       .jpeg({ quality: 95 })
       .toBuffer();
 
-    // 2. Gradient over blurred background
-    const gradientSvg = Buffer.from(buildGradientSvg(config));
+    const isCinematic = config.layoutStyle === "cinematic";
+    const gradientSvg = Buffer.from(isCinematic ? buildCinematicGradientSvg(config) : buildGradientSvg(config));
     let step = await sharp(bg)
       .composite([{ input: gradientSvg, top: 0, left: 0 }])
       .jpeg({ quality: 95 })
       .toBuffer();
 
-    // 3. Speaker cutout on top of gradient (ensure it's 1280×720 PNG with alpha)
     const cutout = await sharp(preacherImageBuffer)
       .resize(W, H, { fit: "fill" })
       .ensureAlpha()
@@ -275,32 +359,27 @@ export async function generateThumbnail(
       .jpeg({ quality: 95 })
       .toBuffer();
 
-    // 4. Text on top of everything
-    const textSvg = Buffer.from(buildTextSvg(config));
+    const textSvg = Buffer.from(isCinematic ? buildCinematicTextSvg(config) : buildTextSvg(config));
     out = await sharp(step)
       .composite([{ input: textSvg, top: 0, left: 0 }])
       .jpeg({ quality: 95 })
       .toBuffer();
 
-  } else if (/* plain remove-bg: dark fill base */ true) {
-    // ── Dark-fill mode: cutout over dark+gradient (no background image) ──────
-    // Used when BG was removed but NOT blurred — gives a clean dark studio look.
-
-    // 1. Solid dark background
+  } else if (/* plain remove-bg or plain crop */ true) {
+    // ── Dark-fill mode: cutout or plain image over dark+gradient ─────────────
     const base = await sharp({
       create: { width: W, height: H, channels: 3, background: { r: 10, g: 13, b: 20 } },
     })
       .jpeg({ quality: 95 })
       .toBuffer();
 
-    // 2. Gradient over dark base
-    const gradientSvg = Buffer.from(buildGradientSvg(config));
+    const isCinematic = config.layoutStyle === "cinematic";
+    const gradientSvg = Buffer.from(isCinematic ? buildCinematicGradientSvg(config) : buildGradientSvg(config));
     let step = await sharp(base)
       .composite([{ input: gradientSvg, top: 0, left: 0 }])
       .jpeg({ quality: 95 })
       .toBuffer();
 
-    // 3. Speaker cutout on top of gradient
     const cutout = await sharp(preacherImageBuffer)
       .resize(W, H, { fit: "fill" })
       .ensureAlpha()
@@ -312,8 +391,7 @@ export async function generateThumbnail(
       .jpeg({ quality: 95 })
       .toBuffer();
 
-    // 4. Text on top of everything
-    const textSvg = Buffer.from(buildTextSvg(config));
+    const textSvg = Buffer.from(isCinematic ? buildCinematicTextSvg(config) : buildTextSvg(config));
     out = await sharp(step)
       .composite([{ input: textSvg, top: 0, left: 0 }])
       .jpeg({ quality: 95 })

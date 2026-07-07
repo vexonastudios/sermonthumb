@@ -5,6 +5,8 @@ const { spawn } = require("child_process");
 const http = require("http");
 const { autoUpdater } = require("electron-updater");
 
+app.disableHardwareAcceleration();
+
 const NEXT_PORT = 3001;
 const NEXT_URL  = `http://127.0.0.1:${NEXT_PORT}`;
 

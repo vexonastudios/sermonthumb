@@ -7,6 +7,7 @@ interface VideoCardProps {
   video: YouTubeVideo;
   isCompleted: boolean;
   onGenerate: () => void;
+  onMeta: () => void;
   onToggleComplete: () => void;
 }
 
@@ -30,7 +31,7 @@ function formatDate(iso: string): string {
   });
 }
 
-export default function VideoCard({ video, isCompleted, onGenerate, onToggleComplete }: VideoCardProps) {
+export default function VideoCard({ video, isCompleted, onGenerate, onMeta, onToggleComplete }: VideoCardProps) {
 
   return (
     <div
@@ -193,7 +194,26 @@ export default function VideoCard({ video, isCompleted, onGenerate, onToggleComp
               textAlign: "center",
             }}
           >
-            {isCompleted ? "🔄 Regenerate" : "✨ Generate Thumbnail"}
+            {isCompleted ? "🔄 Regenerate" : "✨ Thumbnail"}
+          </button>
+          <button
+            id={`meta-btn-${video.id}`}
+            onClick={onMeta}
+            style={{
+              flex: 1,
+              background: "linear-gradient(135deg, rgba(245,158,11,0.15), rgba(217,119,6,0.20))",
+              border: "1px solid rgba(245,158,11,0.35)",
+              borderRadius: 7,
+              padding: "7px 12px",
+              color: "#fcd34d",
+              fontSize: "0.78rem",
+              fontWeight: 700,
+              cursor: "pointer",
+              transition: "all 0.15s",
+              textAlign: "center",
+            }}
+          >
+            ✍️ Meta
           </button>
           {/* Mark Done / Undo toggle */}
           <button

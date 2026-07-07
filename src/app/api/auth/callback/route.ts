@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createOAuth2Client, getYouTubeCreds } from "@/lib/youtube";
 import { cookies } from "next/headers";
+import { promises as fs } from "fs";
+import path from "path";
+
+const SETTINGS_FILE = process.env.SERMONTHUMB_SETTINGS_PATH
+  || path.join(/*turbopackIgnore: true*/ process.cwd(), ".thumbgen-settings.json");
 
 export async function GET(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
@@ -42,9 +47,23 @@ export async function GET(request: NextRequest) {
       });
     }
     // Persist creds long-term for future refresh calls
-    cookieStore.set("yt_client_id",     creds.clientId,     { httpOnly: true, maxAge: 60*60*24*30, path: "/" });
-    cookieStore.set("yt_client_secret", creds.clientSecret, { httpOnly: true, maxAge: 60*60*24*30, path: "/" });
-    cookieStore.set("yt_redirect_uri",  creds.redirectUri,  { httpOnly: true, maxAge: 60*60*24*30, path: "/" });
+    cookieStore.set("yt_client_id",     creds.clientId,     { httpOnly: true, maxAge: 60*60*24*365, path: "/" });
+    cookieStore.set("yt_client_secret", creds.clientSecret, { httpOnly: true, maxAge: 60*60*24*365, path: "/" });
+    cookieStore.set("yt_redirect_uri",  creds.redirectUri,  { httpOnly: true, maxAge: 60*60*24*365, path: "/" });
+
+    // Also persist tokens to the settings file so Electron re-launches don't require re-auth
+    try {
+      let existing: Record<string, unknown> = {};
+      try { existing = JSON.parse(await fs.readFile(SETTINGS_FILE, "utf-8")); } catch { /* first run */ }
+      await fs.writeFile(SETTINGS_FILE, JSON.stringify({
+        ...existing,
+        ytAccessToken:  tokens.access_token  || "",
+        ytRefreshToken: tokens.refresh_token || existing.ytRefreshToken || "",
+        ytTokenExpiry:  tokens.expiry_date   ?? 0,
+      }, null, 2), "utf-8");
+    } catch (e) {
+      console.warn("[auth] Could not persist tokens to settings file:", e);
+    }
 
     return NextResponse.redirect(new URL("/dashboard", request.url));
   } catch (err) {
