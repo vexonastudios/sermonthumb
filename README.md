@@ -86,3 +86,9 @@ npm run electron
 1. Update `YOUTUBE_REDIRECT_URI` to your production URL
 2. Add production URL to Google OAuth authorized redirect URIs
 3. Deploy to Vercel: `vercel deploy`
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). Commercial use, modification, redistribution, and bundling with other tools are permitted, provided the copyright and license notices are retained with copies or substantial portions of the software.
+
+Third-party components and content remain subject to their respective licenses.

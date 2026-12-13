@@ -1,6 +1,7 @@
 {
   "name": "sermonthumb",
   "version": "1.0.7",
+  "license": "MIT",
   "description": "AI-powered sermon thumbnail maker for churches by Vexona Studios",
   "private": true,
   "main": "electron/main.js",
@@ -23,6 +24,7 @@
       "output": "dist"
     },
     "files": [
+      "LICENSE",
       "electron/**/*",
       "!electron/node_modules/**/*"
     ],
